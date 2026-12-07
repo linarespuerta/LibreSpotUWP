@@ -580,3 +580,35 @@ The 1.0.32 Lumia capture showed the first lock leading to `MediaStreamSource.Pau
 Added regressions for callback-gate release ordering, stale session rejection, separate write/read health signals, the observed delayed warmup, and 100 simulated lock/pause/resume, rapid Next/Previous, and transient network recovery cycles. The complete portable suite passed using the installed Roslyn compiler plus .NET 8 reference/runtime packs (the `dotnet` SDK is absent). The ARM Release UWP app also compiled successfully with MSBuild; existing XAML/C# warnings remain. `git diff --check` reported no whitespace errors. These host tests do not exercise Windows Mobile's actual suspend behavior or a real Spotify/Dealer outage, so the Lumia lock/relock journey remains required.
 
 The reported unexpected app exit still has no attributable crash signature: the captured log ends while PCM is healthy, and Device Portal returned no dump even with crash capture enabled. Preserve the next pre-relaunch log and inspect Windows Error Reporting / Device Portal crash records if the app exits again; do not infer a cause from the current trace.
+## 2026-12-07 — Screen-sleep drops on 1.0.35/1.0.36 and receiver mode (1.0.36/1.0.37)
+
+### Field evidence (Lumia, Windows Mobile 15254.603)
+
+Four drops were captured from `TempState/log.txt` via Device Portal before any reinstall. Logs stay outside Git.
+
+- **The Wi-Fi link is not lost.** At every drop Windows still reports internet access. The 1.0.36 diagnostic records `connectivity=InternetAccess, wlan=True, signalBars=3`. Meanwhile librespot fails with `NetworkUnreachable` and `dns error: No such host is known`. The network is withheld from the app; the radio is still associated.
+- **Two lock patterns lead there:**
+  1. *Suspended at lock.* The extended-execution session is revoked (`SystemPolicy`), `EnteredBackground` and then **`Suspending`** follow, and `MediaStreamSource` reports `source-paused` within about 0.5 s. The log is then silent (app suspended) until the user unlocks. The Spotify session dies during or after that interval. In one run Windows delivered an unrequested SMTC `Pause` about 3 s after the lock-time resume re-arm.
+  2. *Playing, then cut.* The app keeps running and PCM keeps flowing while locked (heartbeats with `lastSampleAgeMs` close to 0). Then, 40 s to 6 min after screen-off, librespot's sockets lose the network while audio still plays.
+- **Recovery after unlock.** 1.0.35: pressing Play after unlocking cancelled the pending producer recovery and issued a bare resume to a recreated native session without a track (`Player::play called from invalid state: Stopped`), so playback stayed silent. Fixed in 1.0.36. In one 1.0.35 recovery, `LoadAndPlay(context, start)` started an unrelated song because the start track was no longer in the context. Fixed in 1.0.37. 1.0.36's recovery reconnected and resumed within 22 s of unlock.
+- The phone clock was wrong in some earlier captures, so log dates before 2026-12-07 are unreliable.
+
+### Platform research
+
+- [Postpone app suspension with extended execution](https://learn.microsoft.com/en-us/windows/uwp/launch-resume/run-minimized-with-extended-execution): an `Unspecified` session requested in the foreground keeps the app Running and suppresses Suspending. When it is disposed or revoked, "the application becomes eligible for suspension again". On all editions the session "stops when the device enters Connected Standby". Background audio is meant to keep the app running through [Background Media Playback](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/background-audio) instead.
+- An app actively playing background media should not receive `Suspending`. Pattern 1 shows `Suspending` while playback was requested, so at the moment of revocation Windows did not classify the app as playing media.
+- [Network communications in the background](https://learn.microsoft.com/en-us/windows/uwp/networking/network-communications-in-the-background): in Connected Standby, network access is only guaranteed to tasks with `IsNetworkRequested`. [Background audio](https://learn.microsoft.com/en-us/windows/uwp/audio-video-camera/background-audio): network-aware media sources keep the network while fetching; a `MediaStreamSource` relies on `SetBufferedRange`. [SetBufferedRange](https://learn.microsoft.com/en-us/uwp/api/windows.media.core.mediastreamsource.setbufferedrange) defines power saving only for a non-zero `Duration`. 1.0.36 therefore reports a 30-day `Duration`. This is unproven: pattern 2 must be re-measured on 1.0.36+.
+- `ApplicationTrigger.RequestAsync` cannot be called while the app is in the background, so it cannot hold the network after lock.
+- Older Windows Phone threads report background audio being throttled for network or resource use, and `MediaPlayer.Play()` not starting until unlock. None gives a confirmed Windows 10 Mobile fix.
+
+### Changes
+
+- 1.0.36: non-zero platform-source `Duration`. Play after a recreated native session reloads the current track. The network profile is logged with each media connectivity failure.
+- 1.0.37: opt-in **Keep screen on while playing** (`ScreenWakeService`, `DisplayRequest` while Playing/Loading). This avoids screen-off, so neither pattern starts while the app is open. The power button still turns the screen off. Recovery reloads the interrupted track alone if the context started another song.
+
+### Next experiments (in order)
+
+1. Validate receiver mode for 30+ minutes on a charger.
+2. Capture the background-media policy decision during a lock with `tools/Capture-LumiaMediaTrace.ps1` (Windows-Media-BackgroundPolicy, ApplicationResourceManagementSystem, AudioSrvPolicyManager, Windows-Media-Playback). The trace should show why the app is suspended while playback is requested.
+3. Hypothesis H1: the `ExtendedExecutionSession` held during local playback masks the background-media classification, and its Connected Standby revocation then suspends the app. Experiment: do not hold extended execution while local platform playback is active; rely on `backgroundMediaPlayback`. Keep it for idle/discovery only. Compare pattern 1 frequency over repeated locks.
+4. If pattern 2 persists while PCM is flowing, the network must be requested explicitly: evaluate an `IsNetworkRequested` task cadence tied to the existing control-channel slot, or a transport the OS reserves on our behalf. Record the result before changing native networking.
