@@ -880,6 +880,14 @@ internal static class Program
                !source.Contains("Stream.Duration = TimeSpan.Zero") &&
                source.Contains("sender.SetBufferedRange(start, _timeline.BufferedEnd(_available()));"),
             "platform source must keep a non-zero Duration with a truthful partial buffered range so Connected Standby keeps the network reserved");
+        var resumeCoreStart = media.IndexOf("private async Task ResumeCoreAsync()", StringComparison.Ordinal);
+        var resumeCoreEnd = media.IndexOf("public async Task StopAsync()", resumeCoreStart, StringComparison.Ordinal);
+        var resumeCore = media.Substring(resumeCoreStart, resumeCoreEnd - resumeCoreStart);
+        var reload = resumeCore.IndexOf("_librespot.CurrentTrack == null", StringComparison.Ordinal);
+        var bareResume = resumeCore.LastIndexOf("await _librespot.ResumeAsync();", StringComparison.Ordinal);
+        Assert(reload >= 0 && bareResume > reload &&
+               resumeCore.Substring(reload, bareResume - reload).Contains("await PlayCoreAsync("),
+            "Play after a recreated native session must reload the current track instead of a bare resume on a Stopped player");
     }
 
     private static void LockScreenCommandsHaveOnePlaybackOwner()
