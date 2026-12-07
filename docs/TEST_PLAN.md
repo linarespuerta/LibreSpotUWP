@@ -249,7 +249,7 @@ This package is a baseline deployment artifact; it does not yet claim cross-acco
 - Signed by the existing development certificate (thumbprint `D12D4AD769E2DE1F8F0C82E58DD6533165658455`); public certificate is beside the APPX. SignTool reports the self-signed root as untrusted by this PC's policy, as with earlier development packages. This is a development sideload package, not a production-trusted signature. No Lumia installation or physical visual inspection has been done.
 ## 2026-11-02 — Home Assistant link candidate (1.0.35.0, WP5–WP7)
 
-Built on Fedora only. Passed off-device: the portable host suite (139 checks, including the link session, retry policy, settings validation and a static audit of the WinRT wiring), the WinRT type check (`dotnet build tests/WinRtTypeCheck`, C# 7.3 against SDK 10.0.19041 metadata), 130 integration tests and the podman smoke test. **Not yet run:** the ARM Release/.NET Native build, XAML compilation, signing, and anything on the Lumia or the homelab. Nothing below is verified until recorded here with evidence.
+Built on Fedora only. Passed off-device: the portable host suite (147 checks, including the link session, the reconnect loop, retry policy, settings validation and a static audit of the WinRT wiring), the WinRT type check (`dotnet build tests/WinRtTypeCheck`, C# 7.3 against SDK 10.0.19041 metadata), 130 integration tests and the podman smoke test. **Not yet run:** the ARM Release/.NET Native build, XAML compilation, signing, and anything on the Lumia or the homelab. Nothing below is verified until recorded here with evidence.
 
 ### Build gate (Windows workstation)
 

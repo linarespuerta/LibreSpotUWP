@@ -227,3 +227,16 @@ A review of WP1–WP4 found ten defects; all are fixed, each with a regression t
 - **Settings**: one shared `HomeAssistantSettingsController` drives the section on all three variants. The secret is write-only (credential vault, never re-displayed); "Save and connect" turns the switch on. Addresses are normalized (`http://host:8123` -> `ws://host:8123/api/lumia_hifi/v1/link`).
 - **Off by default.** With the switch off the app opens no socket and registers no task; at startup it only removes stale `LibreSpotUWP.HaLink.*` registrations.
 - **Compile evidence off Windows**: `tests/WinRtTypeCheck` type-checks the WinRT-facing sources against SDK 10.0.19041 metadata with C# 7.3. XAML compilation and .NET Native are only exercised by the Windows build.
+
+### Second code review fixes (2026-11-02)
+
+1. **Hello first, always.** State changes are subscribed after the hello, and `HaLinkSession` ignores them until the hello is sent. Before this, a position update could race the hello, Home Assistant closed with 4003, and the link stayed rejected.
+2. **Backoff that grows.** The reconnect loop moved to the WinRT-free `HaLinkRunner`. A link counts as established only after surviving a 1 s grace past the hello, and the backoff resets only after 30 s connected. A server that accepts and immediately closes is retried at 1, 2, 4, ... s, not once a second forever.
+3. **One background-access request** (`BackgroundAccess.RequestOnce`), issued from the UI thread when the link is enabled and shared with the Dealer transport, instead of one per attempt from the thread pool.
+4. **Settings save** reports credential-vault failures ("enter it again") instead of crashing silently.
+5. **No overlapping loops.** A cancelled loop neither starts nor publishes another connection, and its token is not disposed while an uncancellable WinRT call is still running.
+6. **Missing service.** The Settings section is disabled with an explanation instead of flipping a switch that saves nothing, and it follows a service created later.
+7. **Command timeout** now also covers the synchronous `Next`, `Previous` and `Seek` (run on the thread pool).
+8. **Background wakes** share one `App.RunWakeAsync` for the Dealer and the link.
+
+Deferred on purpose: unifying the control-channel setup of `WinRtDealerTransport` and the link. It would change the Dealer transport, which is proven on the Lumia, and that cannot be validated off-device; revisit after WP7.

@@ -610,30 +610,28 @@ namespace LibreSpotUWP
         protected override async void OnBackgroundActivated(BackgroundActivatedEventArgs args)
         {
             base.OnBackgroundActivated(args);
-            if (HomeAssistantLinkService.OwnsTask(args.TaskInstance.Task.Name))
+            var name = args.TaskInstance.Task.Name;
+            if (HomeAssistantLinkService.OwnsTask(name))
             {
-                await HandleHomeAssistantWakeAsync(args);
+                await RunWakeAsync(args, HomeAssistantLinkService.HandleWakeAsync,
+                    "ha-link-background-wake", "Home Assistant control-channel task activated.", "Home Assistant");
                 return;
             }
-            if (!WinRtDealerTransport.OwnsTask(args.TaskInstance.Task.Name)) return;
-            LogService.Telemetry("dealer-background-wake", "Dealer control-channel network task activated.");
-            var deferral = args.TaskInstance.GetDeferral();
-            using (var cancellation = new CancellationTokenSource())
-            {
-                Windows.ApplicationModel.Background.BackgroundTaskCanceledEventHandler cancelled = (_, reason) =>
-                {
-                    try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
-                };
-                args.TaskInstance.Canceled += cancelled;
-                try { await WinRtDealerTransport.HandleWakeAsync(cancellation.Token); }
-                catch (Exception ex) { LogService.Warn($"Dealer background activation failed: HRESULT=0x{ex.HResult:X8}."); }
-                finally { args.TaskInstance.Canceled -= cancelled; deferral.Complete(); }
-            }
+            if (!WinRtDealerTransport.OwnsTask(name)) return;
+            await RunWakeAsync(args, WinRtDealerTransport.HandleWakeAsync,
+                "dealer-background-wake", "Dealer control-channel network task activated.", "Dealer");
         }
 
-        private static async Task HandleHomeAssistantWakeAsync(BackgroundActivatedEventArgs args)
+        // Holds the background deferral while a control channel drains the work that woke it, and
+        // cancels that work if the system cancels the task.
+        private static async Task RunWakeAsync(
+            BackgroundActivatedEventArgs args,
+            Func<CancellationToken, Task> drain,
+            string telemetryKey,
+            string telemetryMessage,
+            string label)
         {
-            LogService.Telemetry("ha-link-background-wake", "Home Assistant control-channel task activated.");
+            LogService.Telemetry(telemetryKey, telemetryMessage);
             var deferral = args.TaskInstance.GetDeferral();
             using (var cancellation = new CancellationTokenSource())
             {
@@ -642,8 +640,8 @@ namespace LibreSpotUWP
                     try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
                 };
                 args.TaskInstance.Canceled += cancelled;
-                try { await HomeAssistantLinkService.HandleWakeAsync(cancellation.Token); }
-                catch (Exception ex) { LogService.Warn($"Home Assistant background activation failed: HRESULT=0x{ex.HResult:X8}."); }
+                try { await drain(cancellation.Token); }
+                catch (Exception ex) { LogService.Warn($"{label} background activation failed: HRESULT=0x{ex.HResult:X8}."); }
                 finally { args.TaskInstance.Canceled -= cancelled; deferral.Complete(); }
             }
         }

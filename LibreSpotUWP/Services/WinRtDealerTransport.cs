@@ -53,7 +53,7 @@ namespace LibreSpotUWP.Services
             {
                 foreach (var task in BackgroundTaskRegistration.AllTasks.Values)
                     if (task.Name.StartsWith(TaskPrefix, StringComparison.Ordinal)) task.Unregister(true);
-                _access = BackgroundExecutionManager.RequestAccessAsync().AsTask();
+                _access = BackgroundAccess.RequestOnce();
                 Librespot.librespot_dealer_register_transport(OpenDelegate, SendDelegate, CloseDelegate, ActivityDelegate);
                 LogService.Info("WinRT Dealer transport installed; control tasks request network independently of PCM playback.");
             }

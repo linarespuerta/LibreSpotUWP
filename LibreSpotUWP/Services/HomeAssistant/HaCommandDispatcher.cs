@@ -60,9 +60,14 @@ namespace LibreSpotUWP.Services.HomeAssistant
             {
                 case HaCommandKind.Play: return control.PlayAsync() ?? Task.CompletedTask;
                 case HaCommandKind.Pause: return control.PauseAsync() ?? Task.CompletedTask;
-                case HaCommandKind.Next: control.Next(); return Task.CompletedTask;
-                case HaCommandKind.Previous: control.Previous(); return Task.CompletedTask;
-                case HaCommandKind.Seek: control.Seek(command.PositionMs); return Task.CompletedTask;
+                // Synchronous calls run on the thread pool so the timeout covers them too.
+                case HaCommandKind.Next: return Task.Run(() => control.Next());
+                case HaCommandKind.Previous: return Task.Run(() => control.Previous());
+                case HaCommandKind.Seek:
+                {
+                    var position = command.PositionMs;
+                    return Task.Run(() => control.Seek(position));
+                }
                 case HaCommandKind.VolumeSet: return control.SetVolumeAsync(command.Volume) ?? Task.CompletedTask;
                 case HaCommandKind.ShuffleSet: return control.SetShuffleAsync(command.Shuffle) ?? Task.CompletedTask;
                 case HaCommandKind.RepeatSet: return control.SetRepeatAsync(command.RepeatMode) ?? Task.CompletedTask;

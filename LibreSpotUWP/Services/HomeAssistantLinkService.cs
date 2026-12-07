@@ -46,6 +46,9 @@ namespace LibreSpotUWP.Services
         private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
         private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan WakeBudget = TimeSpan.FromSeconds(20);
+        // A hello Home Assistant rejects is closed almost at once; only a link that survives this is "connected".
+        private static readonly TimeSpan EstablishGrace = TimeSpan.FromSeconds(1);
+        private static readonly TimeSpan StopBudget = TimeSpan.FromSeconds(5);
         private const uint TransportMaxBytes = 1048576;
 
         private static HomeAssistantLinkService _current;
@@ -54,11 +57,9 @@ namespace LibreSpotUWP.Services
         private readonly ISecureStorage _secrets;
         private readonly SemaphoreSlim _lifecycle = new SemaphoreSlim(1, 1);
         private readonly object _sync = new object();
-        private readonly Random _random = new Random();
         private CancellationTokenSource _run;
         private Task _loop;
-        private Connection _connection;
-        private TaskCompletionSource<bool> _retryNow = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private HaLinkRunner _runner;
         private HomeAssistantLinkStatusInfo _status = new HomeAssistantLinkStatusInfo { Status = HaLinkStatus.Disabled };
         private bool _networkHooked;
 
@@ -90,7 +91,7 @@ namespace LibreSpotUWP.Services
         // deferral until the frame that woke us has been handled and its ack/state frames are written.
         public static async Task HandleWakeAsync(CancellationToken cancellation)
         {
-            var connection = _current?.CurrentConnection;
+            var connection = _current?._runner?.Current as Connection;
             if (connection == null) return;
             using (var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
             {
@@ -110,6 +111,13 @@ namespace LibreSpotUWP.Services
         // (Re)reads the settings and starts or stops the link accordingly. Safe to call repeatedly.
         public async Task ApplySettingsAsync()
         {
+            // Callers are the launch path and Settings, both on the UI thread: issue the shared
+            // background-access request here, before the first await moves off that thread.
+            if (UserSettings.HomeAssistantLinkEnabled)
+            {
+                try { _ = BackgroundAccess.RequestOnce(); }
+                catch (Exception ex) { LogService.Warn($"Home Assistant link background access request failed: HRESULT=0x{ex.HResult:X8}."); }
+            }
             await _lifecycle.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -130,9 +138,17 @@ namespace LibreSpotUWP.Services
                 }
 
                 var run = new CancellationTokenSource();
+                var endpoint = new Uri(url);
+                var runner = new HaLinkRunner(new HaLinkRunnerOptions
+                {
+                    CreateConnection = token => new Connection(this, endpoint, secret, token),
+                    SetStatus = SetStatus,
+                    Log = message => LogService.Info(message)
+                });
                 _run = run;
+                _runner = runner;
                 HookNetwork(true);
-                _loop = Task.Run(() => RunAsync(new Uri(url), secret, run.Token));
+                _loop = Task.Run(() => runner.RunAsync(run.Token));
                 LogService.Info($"Home Assistant link enabled; scheme={new Uri(url).Scheme}.");
             }
             finally { _lifecycle.Release(); }
@@ -152,16 +168,8 @@ namespace LibreSpotUWP.Services
         // Network came back or the app resumed: skip the rest of a backoff wait.
         public void RetrySoon()
         {
-            TaskCompletionSource<bool> signal;
-            lock (_sync)
-            {
-                signal = _retryNow;
-                _retryNow = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            }
-            signal.TrySetResult(true);
+            _runner?.RetrySoon();
         }
-
-        private Connection CurrentConnection { get { lock (_sync) return _connection; } }
 
         private async Task StopCoreAsync()
         {
@@ -169,55 +177,22 @@ namespace LibreSpotUWP.Services
             var loop = _loop;
             _run = null;
             _loop = null;
+            _runner = null;
             HookNetwork(false);
             if (run == null) return;
             run.Cancel();
-            CurrentConnection?.Abort();
-            if (loop != null)
+            var stopped = loop == null || await Task.WhenAny(loop, Task.Delay(StopBudget)).ConfigureAwait(false) == loop;
+            if (stopped)
             {
-                try { await Task.WhenAny(loop, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false); }
-                catch (Exception ex) { LogService.Warn($"Home Assistant link stop failed: HRESULT=0x{ex.HResult:X8}."); }
+                run.Dispose();
+                CleanupStaleTasks();
             }
-            run.Dispose();
-            CleanupStaleTasks();
-        }
-
-        private async Task RunAsync(Uri endpoint, string secret, CancellationToken token)
-        {
-            var attempt = 0;
-            while (!token.IsCancellationRequested)
+            else
             {
-                SetStatus(HaLinkStatus.Connecting, HaLinkFailure.None, null);
-                var connection = new Connection(this, endpoint, secret, token);
-                lock (_sync) _connection = connection;
-                HaLinkFailure failure;
-                try { failure = await connection.RunAsync().ConfigureAwait(false); }
-                catch (Exception ex)
-                {
-                    LogService.Warn($"Home Assistant link failed unexpectedly: HRESULT=0x{ex.HResult:X8}.");
-                    failure = HaLinkFailure.Network;
-                }
-                finally
-                {
-                    lock (_sync) if (_connection == connection) _connection = null;
-                    connection.Dispose();
-                }
-
-                if (token.IsCancellationRequested) return;
-                if (connection.WasConnected) attempt = 0;
-                LogService.Info($"Home Assistant link closed; reason={failure}, wasConnected={connection.WasConnected}.");
-                if (!HaLinkPolicy.ShouldRetry(failure))
-                {
-                    SetStatus(HaLinkPolicy.StatusAfter(failure), failure, null);
-                    return;
-                }
-
-                SetStatus(HaLinkStatus.Waiting, failure, null);
-                var delay = HaLinkPolicy.RetryDelay(attempt++, _random.NextDouble(), failure);
-                Task retryNow;
-                lock (_sync) retryNow = _retryNow.Task;
-                try { await Task.WhenAny(Task.Delay(delay, token), retryNow).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return; }
+                // The old attempt is stuck in a call that cannot be cancelled. Its token stays valid (not
+                // disposed) and, being cancelled, it can neither become current nor start another attempt;
+                // it closes its own socket and tasks when the call returns.
+                LogService.Warn("Home Assistant link stop is still finishing in the background.");
             }
         }
 
@@ -248,7 +223,7 @@ namespace LibreSpotUWP.Services
             return $"{version.Major}.{version.Minor}.{version.Build}.{version.Revision}";
         }
 
-        private sealed class Connection : IDisposable
+        private sealed class Connection : IHaLinkConnection
         {
             private readonly HomeAssistantLinkService _owner;
             private readonly Uri _endpoint;
@@ -265,6 +240,7 @@ namespace LibreSpotUWP.Services
             private HaLinkSession _session;
             private string _standby = "not requested";
             private int _flushScheduled;
+            private int _subscribed;
             private int _disposed;
 
             public Connection(HomeAssistantLinkService owner, Uri endpoint, string secret, CancellationToken token)
@@ -275,9 +251,14 @@ namespace LibreSpotUWP.Services
                 _token = token;
             }
 
-            public bool WasConnected { get; private set; }
+            public async Task<HaLinkFailure> RunAsync(Action<string> established)
+            {
+                // Cancellation (Settings change, app stop) ends the attempt at any stage.
+                using (_token.Register(() => _done.TrySetResult(HaLinkFailure.None)))
+                    return await RunCoreAsync(established).ConfigureAwait(false);
+            }
 
-            public async Task<HaLinkFailure> RunAsync()
+            private async Task<HaLinkFailure> RunCoreAsync(Action<string> established)
             {
                 _socket.Control.MessageType = SocketMessageType.Utf8;
                 _socket.SetRequestHeader("Authorization", "Bearer " + _secret);
@@ -285,6 +266,7 @@ namespace LibreSpotUWP.Services
                 _socket.Closed += Closed;
 
                 await AttachControlChannelAsync().ConfigureAwait(false);
+                if (_token.IsCancellationRequested) return HaLinkFailure.None;
 
                 try
                 {
@@ -314,6 +296,7 @@ namespace LibreSpotUWP.Services
                             : "not granted (" + slot + ")";
                     }
                     catch (Exception ex) { _standby = $"not granted (HRESULT 0x{ex.HResult:X8})"; }
+                    if (_token.IsCancellationRequested) return HaLinkFailure.None;
                 }
                 // WP0 evidence: whether Windows 10 Mobile grants this second control channel a hardware slot.
                 LogService.Telemetry("ha-link-standby-slot", $"Home Assistant link standby wake-up: {_standby}.");
@@ -330,14 +313,16 @@ namespace LibreSpotUWP.Services
                     ScheduleFlush = ScheduleFlush,
                     Log = message => LogService.Info(message)
                 });
-                media.MediaStateChanged += OnMediaStateChanged;
+                // Hello goes out first; only then may state changes reach the session (contract: hello first).
                 await _session.StartAsync().ConfigureAwait(false);
-                if (_done.Task.IsCompleted) return await _done.Task.ConfigureAwait(false);
+                media.MediaStateChanged += OnMediaStateChanged;
+                Volatile.Write(ref _subscribed, 1);
 
-                WasConnected = true;
-                _owner.SetStatus(HaLinkStatus.Connected, HaLinkFailure.None, _standby);
-                using (_token.Register(() => _done.TrySetResult(HaLinkFailure.None)))
-                    return await _done.Task.ConfigureAwait(false);
+                // A rejected hello (4005, 4002, 401 after upgrade) closes within moments; do not report it as connected.
+                await Task.WhenAny(_done.Task, Task.Delay(EstablishGrace)).ConfigureAwait(false);
+                if (_done.Task.IsCompleted) return await _done.Task.ConfigureAwait(false);
+                established(_standby);
+                return await _done.Task.ConfigureAwait(false);
             }
 
             private async Task AttachControlChannelAsync()
@@ -345,7 +330,7 @@ namespace LibreSpotUWP.Services
                 var stage = "background-access";
                 try
                 {
-                    var access = await BackgroundExecutionManager.RequestAccessAsync().AsTask().ConfigureAwait(false);
+                    var access = await BackgroundAccess.RequestOnce().ConfigureAwait(false);
                     if (access == BackgroundAccessStatus.DeniedBySystemPolicy || access == BackgroundAccessStatus.DeniedByUser)
                     {
                         _standby = "background access denied";
@@ -509,11 +494,6 @@ namespace LibreSpotUWP.Services
                 _done.TrySetResult(failure);
             }
 
-            public void Abort()
-            {
-                _done.TrySetResult(HaLinkFailure.None);
-            }
-
             private static void Observe(Task task, string what)
             {
                 task.ContinueWith(
@@ -535,7 +515,7 @@ namespace LibreSpotUWP.Services
             {
                 if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
                 _session?.Close();
-                _owner._media.MediaStateChanged -= OnMediaStateChanged;
+                if (Volatile.Read(ref _subscribed) != 0) _owner._media.MediaStateChanged -= OnMediaStateChanged;
                 _socket.MessageReceived -= Received;
                 _socket.Closed -= Closed;
                 Cleanup(() => _socket.Close(1000, string.Empty));

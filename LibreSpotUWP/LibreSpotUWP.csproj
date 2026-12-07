@@ -260,11 +260,13 @@
     <Compile Include="Services\PlatformSourcePauseRecoveryPolicy.cs" />
     <Compile Include="Services\WinRtDealerTransport.cs" />
     <Compile Include="Services\ControlWorkTracker.cs" />
+    <Compile Include="Services\BackgroundAccess.cs" />
     <Compile Include="Services\DealerChannelPolicy.cs" />
     <Compile Include="Services\HomeAssistantLinkService.cs" />
     <Compile Include="Services\HomeAssistant\HaCommandParser.cs" />
     <Compile Include="Services\HomeAssistant\HaCommandDispatcher.cs" />
     <Compile Include="Services\HomeAssistant\HaLinkPolicy.cs" />
+    <Compile Include="Services\HomeAssistant\HaLinkRunner.cs" />
     <Compile Include="Services\HomeAssistant\HaLinkSession.cs" />
     <Compile Include="Services\HomeAssistant\HaContract.cs" />
     <Compile Include="Services\HomeAssistant\HaFrames.cs" />

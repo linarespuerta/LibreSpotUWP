@@ -24,6 +24,7 @@
     <Compile Include="../../LibreSpotUWP/Interfaces/IMediaService.cs" />
     <Compile Include="../../LibreSpotUWP/Interfaces/ISecureStorage.cs" />
     <Compile Include="../../LibreSpotUWP/Services/DealerChannelPolicy.cs" />
+    <Compile Include="../../LibreSpotUWP/Services/BackgroundAccess.cs" />
     <Compile Include="Stubs.cs" />
   </ItemGroup>
 </Project>

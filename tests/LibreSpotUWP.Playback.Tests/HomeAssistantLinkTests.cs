@@ -28,7 +28,15 @@ internal static class HomeAssistantLinkTests
         UrlsAreNormalizedToTheLinkEndpoint,
         SecretsAreValidatedWithoutEchoingThem,
         EveryStatusHasAUserFacingDescription,
-        AppWiringIsOptInAndCompleteAcrossThemes
+        AppWiringIsOptInAndCompleteAcrossThemes,
+        StateChangesBeforeHelloAreNeverSent,
+        HelloIsAlwaysTheFirstFrameUnderConcurrentStateChanges,
+        BlockingSynchronousCommandsStillAnswerBusyInTime,
+        QuickClosesBackOffInsteadOfRetryingEverySecond,
+        RunnerReportsStatusAndStopsOnFinalFailures,
+        RunnerRetrySoonCutsTheWaitShort,
+        CancelledRunnerNeverStartsOrPublishesAnotherConnection,
+        ReviewFixWiringIsInPlace
     };
 
     // -- fakes ----------------------------------------------------------------------------------
@@ -460,6 +468,230 @@ internal static class HomeAssistantLinkTests
             directory = directory.Parent;
         if (directory == null) throw new InvalidOperationException("repository root not found");
         return directory.FullName;
+    }
+
+    // -- review fixes (second review) ----------------------------------------------------------
+
+    private static void StateChangesBeforeHelloAreNeverSent()
+    {
+        var h = new Harness();
+        h.Session.OnStateChangedAsync().GetAwaiter().GetResult();
+        h.Session.OnFlushTimerAsync().GetAwaiter().GetResult();
+        Assert(h.Sent.Count == 0 && h.Scheduled.Count == 0, "nothing goes out, and no flush is scheduled, before hello");
+        h.Session.StartAsync().GetAwaiter().GetResult();
+        Assert(h.Types().SequenceEqual(new[] { "hello", "state" }), "start still sends hello then the snapshot");
+    }
+
+    private static void HelloIsAlwaysTheFirstFrameUnderConcurrentStateChanges()
+    {
+        for (var round = 0; round < 200; round++)
+        {
+            var h = new Harness();
+            var start = new ManualResetEventSlim(false);
+            var storm = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+            {
+                start.Wait();
+                for (var i = 0; i < 20; i++) h.Session.OnStateChangedAsync().GetAwaiter().GetResult();
+            })).ToArray();
+            var starting = Task.Run(() => { start.Wait(); h.Session.StartAsync().GetAwaiter().GetResult(); });
+            start.Set();
+            Task.WaitAll(storm.Concat(new[] { starting }).ToArray());
+            var types = h.Types();
+            Assert(types.Length >= 2 && types[0] == "hello", "round " + round + ": first frame was " + (types.Length == 0 ? "nothing" : types[0]));
+            Assert(types.Count(t => t == "hello") == 1, "exactly one hello");
+        }
+    }
+
+    private static void BlockingSynchronousCommandsStillAnswerBusyInTime()
+    {
+        var h = new Harness(TimeSpan.FromMilliseconds(100));
+        h.Control.Behaviour = call =>
+        {
+            if (call == "next" || call == "previous" || call.StartsWith("seek", StringComparison.Ordinal)) Thread.Sleep(1500);
+            return Task.CompletedTask;
+        };
+        foreach (var command in new[] { Command("1", "next"), Command("2", "previous"), Command("3", "seek", ",\"position_ms\":1") })
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            h.Frame(command);
+            Assert(watch.ElapsedMilliseconds < 1000, "a blocking synchronous call must not hold the reply: " + watch.ElapsedMilliseconds + " ms");
+        }
+        var errors = h.Sent.Where(f => (string)f["type"] == "ack").Select(f => (string)f["error"]).ToArray();
+        Assert(errors.SequenceEqual(new[] { "busy", "busy", "busy" }), "each is answered busy: " + string.Join(",", errors));
+    }
+
+    private sealed class ScriptedConnection : IHaLinkConnection
+    {
+        private readonly Func<Action<string>, Task<HaLinkFailure>> _run;
+        public bool Disposed;
+        public ScriptedConnection(Func<Action<string>, Task<HaLinkFailure>> run) { _run = run; }
+        public Task<HaLinkFailure> RunAsync(Action<string> established) { return _run(established); }
+        public void Dispose() { Disposed = true; }
+    }
+
+    private sealed class RunnerHarness
+    {
+        public readonly List<Tuple<HaLinkStatus, HaLinkFailure, string>> Statuses = new List<Tuple<HaLinkStatus, HaLinkFailure, string>>();
+        public readonly List<TimeSpan> Delays = new List<TimeSpan>();
+        public readonly List<ScriptedConnection> Connections = new List<ScriptedConnection>();
+        public DateTime Now = new DateTime(2026, 11, 2, 12, 0, 0, DateTimeKind.Utc);
+        public Func<int, Action<string>, Task<HaLinkFailure>> Script;
+        public Func<TimeSpan, CancellationToken, Task> Delay;
+        public readonly HaLinkRunner Runner;
+
+        public RunnerHarness()
+        {
+            Delay = (delay, token) => { lock (Delays) Delays.Add(delay); return Task.CompletedTask; };
+            Runner = new HaLinkRunner(new HaLinkRunnerOptions
+            {
+                CreateConnection = token =>
+                {
+                    var index = Connections.Count;
+                    var connection = new ScriptedConnection(established => Script(index, established));
+                    Connections.Add(connection);
+                    return connection;
+                },
+                SetStatus = (status, failure, standby) => { lock (Statuses) Statuses.Add(Tuple.Create(status, failure, standby)); },
+                UtcNow = () => Now,
+                Jitter = () => 0.5,
+                Delay = (delay, token) => Delay(delay, token)
+            });
+        }
+    }
+
+    private static void QuickClosesBackOffInsteadOfRetryingEverySecond()
+    {
+        // Home Assistant accepts, the hello is sent, then it closes within the grace window every time.
+        var h = new RunnerHarness();
+        using (var stop = new CancellationTokenSource())
+        {
+            h.Script = (index, established) =>
+            {
+                if (index == 8) stop.Cancel();
+                return Task.FromResult(HaLinkFailure.ClosedByServer);
+            };
+            h.Runner.RunAsync(stop.Token).GetAwaiter().GetResult();
+        }
+        var seconds = h.Delays.Select(d => d.TotalSeconds).ToArray();
+        Assert(seconds.SequenceEqual(new[] { 1.0, 2, 4, 8, 16, 32, 64, 128 }), "delays grow: " + string.Join(",", seconds));
+        Assert(!h.Statuses.Any(s => s.Item1 == HaLinkStatus.Connected), "a link that never got established is never shown as connected");
+
+        // Established links that drop right away do not reset the backoff either.
+        var b = new HaReconnectBackoff();
+        Assert(b.Next(HaLinkFailure.ClosedByServer, TimeSpan.FromSeconds(2), 0.5) == TimeSpan.FromSeconds(1), "first");
+        Assert(b.Next(HaLinkFailure.ClosedByServer, TimeSpan.FromSeconds(2), 0.5) == TimeSpan.FromSeconds(2), "a 2 s connection does not reset");
+        Assert(b.Next(HaLinkFailure.ClosedByServer, HaReconnectBackoff.StableAfter, 0.5) == TimeSpan.FromSeconds(1), "a stable connection resets");
+        Assert(b.Attempt == 1, "and counts as the first failure again");
+    }
+
+    private static void RunnerReportsStatusAndStopsOnFinalFailures()
+    {
+        var h = new RunnerHarness();
+        h.Script = (index, established) =>
+        {
+            if (index == 0)
+            {
+                established("hardware slot");
+                h.Now = h.Now.AddMinutes(10);
+                return Task.FromResult(HaLinkFailure.Network);
+            }
+            return Task.FromResult(HaLinkFailure.Unauthorized);
+        };
+        h.Runner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+        var statuses = h.Statuses.Select(s => s.Item1).ToArray();
+        Assert(statuses.SequenceEqual(new[] { HaLinkStatus.Connecting, HaLinkStatus.Connected, HaLinkStatus.Waiting, HaLinkStatus.Connecting, HaLinkStatus.AuthFailed }),
+            "status sequence: " + string.Join(",", statuses));
+        Assert(h.Statuses[1].Item3 == "hardware slot", "the standby slot is reported with Connected");
+        Assert(h.Connections.Count == 2 && h.Connections.All(c => c.Disposed), "every attempt is disposed; no attempt after a refused secret");
+        Assert(h.Delays.Single() == TimeSpan.FromSeconds(1), "after a stable connection the retry starts from 1 s");
+        Assert(h.Runner.Current == null, "nothing is current after the loop ends");
+
+        var crash = new RunnerHarness();
+        using (var stop = new CancellationTokenSource())
+        {
+            crash.Script = (index, established) =>
+            {
+                if (index == 1) stop.Cancel();
+                throw new InvalidOperationException("boom");
+            };
+            crash.Runner.RunAsync(stop.Token).GetAwaiter().GetResult();
+        }
+        Assert(crash.Statuses.Any(s => s.Item1 == HaLinkStatus.Waiting && s.Item2 == HaLinkFailure.Network), "an unexpected exception is a retryable network failure");
+    }
+
+    private static void RunnerRetrySoonCutsTheWaitShort()
+    {
+        var h = new RunnerHarness();
+        var waiting = new TaskCompletionSource<bool>();
+        h.Delay = (delay, token) => { waiting.TrySetResult(true); return Task.Delay(Timeout.Infinite, token); };
+        using (var stop = new CancellationTokenSource())
+        {
+            h.Script = (index, established) =>
+            {
+                if (index == 1) stop.Cancel();
+                return Task.FromResult(HaLinkFailure.Network);
+            };
+            var run = Task.Run(() => h.Runner.RunAsync(stop.Token));
+            Assert(waiting.Task.Wait(2000), "the loop reaches its backoff wait");
+            h.Runner.RetrySoon();
+            Assert(run.Wait(2000), "RetrySoon ends the wait at once and the next attempt starts");
+            Assert(h.Connections.Count == 2, "a second attempt was made");
+        }
+    }
+
+    private static void CancelledRunnerNeverStartsOrPublishesAnotherConnection()
+    {
+        var h = new RunnerHarness();
+        var release = new TaskCompletionSource<HaLinkFailure>();
+        using (var stop = new CancellationTokenSource())
+        {
+            h.Script = (index, established) => release.Task; // stuck, like an uncancellable WinRT call
+            var run = Task.Run(() => h.Runner.RunAsync(stop.Token));
+            SpinWait.SpinUntil(() => h.Runner.Current != null, 2000);
+            Assert(h.Runner.Current != null, "the attempt is current while it runs");
+            stop.Cancel();
+            release.SetResult(HaLinkFailure.Network); // it finally returns after the stop
+            Assert(run.Wait(2000), "the loop ends");
+        }
+        Assert(h.Connections.Count == 1 && h.Connections[0].Disposed, "no second attempt after cancellation, and the stuck one is disposed");
+        Assert(h.Runner.Current == null, "a cancelled loop leaves nothing current");
+        Assert(!h.Statuses.Any(s => s.Item1 == HaLinkStatus.Waiting), "a cancelled loop publishes no retry status");
+
+        var never = new RunnerHarness();
+        never.Script = (index, established) => Task.FromResult(HaLinkFailure.Network);
+        using (var stopped = new CancellationTokenSource())
+        {
+            stopped.Cancel();
+            never.Runner.RunAsync(stopped.Token).GetAwaiter().GetResult();
+        }
+        Assert(never.Connections.Count == 0 && never.Statuses.Count == 0, "an already cancelled loop creates nothing");
+    }
+
+    private static void ReviewFixWiringIsInPlace()
+    {
+        var root = FindRepositoryRoot();
+        Func<string, string> read = relative => System.IO.File.ReadAllText(System.IO.Path.Combine(root, "LibreSpotUWP", relative.Replace('/', System.IO.Path.DirectorySeparatorChar)));
+
+        var service = read("Services/HomeAssistantLinkService.cs");
+        Assert(!service.Contains("BackgroundExecutionManager.RequestAccessAsync"), "the link never issues its own background-access request");
+        Assert(service.Contains("await BackgroundAccess.RequestOnce()"), "connections reuse the shared request");
+        var apply = service.Substring(service.IndexOf("public async Task ApplySettingsAsync()", StringComparison.Ordinal));
+        Assert(apply.IndexOf("BackgroundAccess.RequestOnce()", StringComparison.Ordinal) < apply.IndexOf("await _lifecycle.WaitAsync()", StringComparison.Ordinal), "the request is issued on the caller's (UI) thread, before the first await");
+        Assert(service.IndexOf("await _session.StartAsync()", StringComparison.Ordinal) < service.IndexOf("media.MediaStateChanged += OnMediaStateChanged", StringComparison.Ordinal), "state changes are subscribed only after the hello");
+        Assert(service.Contains("new HaLinkRunner(") && !service.Contains("private async Task RunAsync(Uri"), "the reconnect loop is the tested HaLinkRunner");
+        Assert(read("Services/WinRtDealerTransport.cs").Contains("_access = BackgroundAccess.RequestOnce();"), "the Dealer shares the same request");
+        Assert(read("LibreSpotUWP.csproj").Contains("<Compile Include=\"Services\\BackgroundAccess.cs\" />") && read("LibreSpotUWP.csproj").Contains("<Compile Include=\"Services\\HomeAssistant\\HaLinkRunner.cs\" />"), "new files are compiled");
+
+        var app = read("App.xaml.cs");
+        Assert(System.Text.RegularExpressions.Regex.Matches(app, "args\\.TaskInstance\\.GetDeferral\\(\\)").Count == 1, "one shared wake handler holds the deferral");
+        Assert(System.Text.RegularExpressions.Regex.Matches(app, "await RunWakeAsync\\(").Count == 2, "both control channels use it");
+        Assert(app.Contains("\"dealer-background-wake\", \"Dealer control-channel network task activated.\""), "the Dealer keeps its telemetry");
+
+        var controller = read("Helpers/HomeAssistantSettingsController.cs");
+        var onSave = controller.Substring(controller.IndexOf("private async void OnSave", StringComparison.Ordinal));
+        onSave = onSave.Substring(0, onSave.IndexOf("private async Task SaveAsync", StringComparison.Ordinal));
+        Assert(onSave.Contains("catch (Exception"), "saving reports vault failures instead of crashing");
+        Assert(controller.Contains("_toggle.IsEnabled = available;") && controller.Contains("_save.IsEnabled = available;"), "the section is disabled when the service is missing");
     }
 
     private static void Assert(bool condition, string message)

@@ -45,6 +45,9 @@ namespace LibreSpotUWP.Services.HomeAssistant
         private TaskCompletionSource<bool> _idle = Completed();
         private int _work;
         private int _closed;
+        // Contract: the first frame on the wire is hello. State changes that race the start are dropped
+        // (StartAsync sends a full snapshot right after the hello anyway).
+        private int _helloSent;
         private uint _seq;
         private HaStateFrame _lastSent;
         private DateTime _lastSentAt;
@@ -78,6 +81,7 @@ namespace LibreSpotUWP.Services.HomeAssistant
             {
                 _throttle.Reset();
                 await SendAsync(HaFrames.Hello(_options.DeviceId, _options.DeviceName, _options.AppVersion, HaContract.CommandNames)).ConfigureAwait(false);
+                Interlocked.Exchange(ref _helloSent, 1);
                 await SendStateAsync(force: true).ConfigureAwait(false);
             }
         }
@@ -85,7 +89,7 @@ namespace LibreSpotUWP.Services.HomeAssistant
         // Call on every playback state change.
         public async Task OnStateChangedAsync()
         {
-            if (IsClosed) return;
+            if (IsClosed || Volatile.Read(ref _helloSent) == 0) return;
             using (Track())
             {
                 TimeSpan wait;
@@ -96,7 +100,7 @@ namespace LibreSpotUWP.Services.HomeAssistant
 
         public async Task OnFlushTimerAsync()
         {
-            if (IsClosed) return;
+            if (IsClosed || Volatile.Read(ref _helloSent) == 0) return;
             using (Track())
             {
                 TimeSpan wait;
