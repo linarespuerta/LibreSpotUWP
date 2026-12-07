@@ -1358,6 +1358,22 @@ namespace LibreSpotUWP.Services
                 return;
             }
 
+            // A recreated native session (producer recovery or reconnect) has no
+            // loaded track. A bare resume then fails natively with "Player::play
+            // called from invalid state: Stopped" and playback stays silent, as
+            // seen on the Lumia when Play was pressed after unlocking during a
+            // pending recovery. Reload the current track at its last position.
+            var resumeTrackUri = Current.Track?.Uri;
+            if (_librespot.CurrentTrack == null && !string.IsNullOrWhiteSpace(resumeTrackUri))
+            {
+                LogService.Info("[MediaService.ResumeAsync] Native session has no loaded track; reloading the current track instead of a bare resume.");
+                SetPendingRestoreSeek(ClampPlaybackPosition(Current.PositionMs), resumeTrackUri);
+                await PlayCoreAsync(
+                    string.IsNullOrWhiteSpace(Current.ContextUri) ? resumeTrackUri : Current.ContextUri,
+                    resumeTrackUri);
+                return;
+            }
+
             await _librespot.ResumeAsync();
         }
 
