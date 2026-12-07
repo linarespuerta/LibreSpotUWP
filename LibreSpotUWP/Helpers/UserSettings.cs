@@ -25,6 +25,7 @@ namespace LibreSpotUWP.Helpers
         private const string HomeAssistantLinkEnabledKey = "HomeAssistantLinkEnabled";
         private const string HomeAssistantLinkUrlKey = "HomeAssistantLinkUrl";
         private const string HomeAssistantDeviceIdKey = "HomeAssistantDeviceId";
+        private const string KeepScreenOnWhilePlayingKey = "KeepScreenOnWhilePlaying";
         private const string SpotifyCustomClientIdKey = "SpotifyCustomClientId";
         private const string HideAudioKeyCompatibilityWarningKey = "HideAudioKeyCompatibilityWarning";
         private const string EqualizerBandsKey = "AudioEffectsEqualizerBands";
@@ -213,6 +214,11 @@ namespace LibreSpotUWP.Helpers
                 values[HomeAssistantDeviceIdKey] = created;
                 return created;
             }
+        // Off by default: keeping the display on costs battery and can mark an OLED panel.
+        public static bool KeepScreenOnWhilePlaying
+        {
+            get => GetBoolSetting(KeepScreenOnWhilePlayingKey, defaultValue: false);
+            set => ApplicationData.Current.LocalSettings.Values[KeepScreenOnWhilePlayingKey] = value;
         }
 
         public static string SpotifyCustomClientId

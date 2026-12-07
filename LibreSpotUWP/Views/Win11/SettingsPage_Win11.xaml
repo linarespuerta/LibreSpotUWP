@@ -229,6 +229,17 @@
                             x:Name="LocalDiscoveryToggle"
                             Header="Advertise as a Spotify Connect device"
                             Toggled="LocalDiscoveryToggle_Toggled" />
+                    <ToggleSwitch
+                        x:Name="KeepScreenOnToggle"
+                        Margin="0,12,0,0"
+                        Header="Keep screen on while playing"
+                        Toggled="KeepScreenOnToggle_Toggled" />
+                    <TextBlock
+                        Margin="0,6,0,0"
+                        Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
+                        Style="{StaticResource CaptionTextBlockStyle}"
+                        TextWrapping="Wrap"
+                        Text="Receiver mode: keeps the display on while music plays and the app is open, so Windows does not cut the network when the screen sleeps. Uses more battery; best on a charger. The power button still locks the phone." />
                         <TextBlock
                             Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"
                             Style="{StaticResource CaptionTextBlockStyle}"
