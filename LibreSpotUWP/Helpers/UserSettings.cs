@@ -214,6 +214,8 @@ namespace LibreSpotUWP.Helpers
                 values[HomeAssistantDeviceIdKey] = created;
                 return created;
             }
+        }
+
         // Off by default: keeping the display on costs battery and can mark an OLED panel.
         public static bool KeepScreenOnWhilePlaying
         {
