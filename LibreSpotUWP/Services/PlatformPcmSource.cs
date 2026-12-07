@@ -12,6 +12,9 @@ namespace LibreSpotUWP.Services
     // request: starvation is reported as buffering while the producer recovers.
     internal sealed class PlatformPcmSource : IDisposable
     {
+        // Far beyond any listening session; see the Duration comment below.
+        internal static readonly TimeSpan PlatformSourceDuration = TimeSpan.FromDays(30);
+
         private readonly Func<int, byte[]> _read;
         private readonly Func<int> _available;
         private readonly Func<string> _ringState;
@@ -45,10 +48,20 @@ namespace LibreSpotUWP.Services
             LogService.BackendStage("pcm.stream.can-seek");
             Stream.CanSeek = false;
             LogService.BackendStage("pcm.stream.duration");
-            Stream.Duration = TimeSpan.Zero;
             // This source is an unbounded, real-time Spotify session spanning
-            // multiple tracks. Duration=0 alone only means "unspecified";
-            // explicitly identify it as live when the OS contract supports it.
+            // multiple tracks. Microsoft defines the network-reservation rule
+            // for MediaStreamSource only for a non-zero Duration: the network
+            // may enter power saving once the buffered range covers
+            // 0..Duration. With Duration=0 that behaviour is unspecified, and
+            // the 1.0.34/1.0.35 Lumia logs show the app's sockets losing the
+            // network in Connected Standby while PCM was still playing. A long
+            // non-zero Duration plus the truthful, always-partial buffered
+            // range below keeps the source inside the documented contract.
+            // The lock-screen timeline is published manually through SMTC, so
+            // this value is not shown to the user.
+            Stream.Duration = PlatformSourceDuration;
+            // Duration alone does not mark the stream as live; do so
+            // explicitly when the OS contract supports it.
             LogService.BackendStage("pcm.stream.live-capability");
             if (ApiInformation.IsPropertyPresent("Windows.Media.Core.MediaStreamSource", "IsLive"))
             {
