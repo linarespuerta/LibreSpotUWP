@@ -45,6 +45,7 @@ namespace LibreSpotUWP.Views.Win11
             SyncAppearanceRadioSelection();
             OfflineModeToggle.IsOn = ConnectivityHelper.IsManualOfflineModeEnabled();
             LocalDiscoveryToggle.IsOn = UserSettings.SpotifyLocalDiscoveryEnabled;
+            KeepScreenOnToggle.IsOn = UserSettings.KeepScreenOnWhilePlaying;
             PlayDownloadedDuringConnectionLossToggle.IsOn = UserSettings.PlayDownloadedSongsDuringConnectionLoss;
             RandomOfflineFallbackToggle.IsOn = UserSettings.PlayRandomOfflineSongWhenUnavailable;
             UpdateRandomOfflineFallbackVisibility();
@@ -112,6 +113,16 @@ namespace LibreSpotUWP.Views.Win11
             ConnectivityHelper.SetManualOfflineModeEnabled(OfflineModeToggle.IsOn);
             if (App.Librespot != null)
                 UpdateLibrespotStatus(App.Librespot.Session);
+        }
+
+        private void KeepScreenOnToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_loading)
+                return;
+
+            UserSettings.KeepScreenOnWhilePlaying = KeepScreenOnToggle.IsOn;
+            ScreenWakeService.SettingChanged();
+            LogService.Info($"[Settings] Keep screen on while playing {(KeepScreenOnToggle.IsOn ? "enabled" : "disabled")}.");
         }
 
         private void LocalDiscoveryToggle_Toggled(object sender, RoutedEventArgs e)

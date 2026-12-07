@@ -4015,6 +4015,22 @@ namespace LibreSpotUWP.Services
                         throw new TimeoutException("The replacement session connected but produced no PCM.");
                     }
 
+                    // librespot falls back to the start of the context when the start
+                    // track is no longer part of it (for example after the context ended
+                    // and playback continued outside it). On the Lumia this replaced the
+                    // interrupted song with an unrelated one. Load the interrupted track
+                    // on its own instead of playing a different song.
+                    var recoveredTrackUri = _librespot.CurrentTrack?.Uri;
+                    if (startUri != null &&
+                        !string.IsNullOrWhiteSpace(recoveredTrackUri) &&
+                        !string.Equals(recoveredTrackUri, trackUri, StringComparison.OrdinalIgnoreCase))
+                    {
+                        LogService.Warn($"[MediaService.RecoverProducerAsync] Context started {recoveredTrackUri} instead of {trackUri}; reloading the interrupted track on its own.");
+                        cancellationToken.ThrowIfCancellationRequested();
+                        SetPendingRestoreSeek(positionMs, trackUri);
+                        await _librespot.LoadAndPlayAsync(trackUri, null).ConfigureAwait(false);
+                    }
+
                     _librespotTransportUnhealthy = false;
                     _producerRecoveryBlock.Reset();
                     UpdateState(state => state.StatusMessage = null);

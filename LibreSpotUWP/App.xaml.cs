@@ -278,6 +278,7 @@ namespace LibreSpotUWP
             OfflineCatalog = new OfflineCatalogService();
             Downloads = new DownloadTrackerService();
             Media = new MediaService(Librespot, SpotifyAuth, SpotifyPlaybackAuth, SpotifyWeb);
+            ScreenWakeService.Attach(Media);
             BackgroundExecution = new UwpBackgroundExecutionManager();
 
             await Librespot.InitializeAsync();

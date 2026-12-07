@@ -22,6 +22,7 @@ namespace LibreSpotUWP.Helpers
         private const string AudioBackendKey = "AudioBackend";
         private const string SpotifyConnectDeviceIdKey = "SpotifyConnectDeviceId";
         private const string SpotifyLocalDiscoveryEnabledKey = "SpotifyLocalDiscoveryEnabled";
+        private const string KeepScreenOnWhilePlayingKey = "KeepScreenOnWhilePlaying";
         private const string SpotifyCustomClientIdKey = "SpotifyCustomClientId";
         private const string HideAudioKeyCompatibilityWarningKey = "HideAudioKeyCompatibilityWarning";
         private const string EqualizerBandsKey = "AudioEffectsEqualizerBands";
@@ -182,6 +183,13 @@ namespace LibreSpotUWP.Helpers
         {
             get => GetBoolSetting(SpotifyLocalDiscoveryEnabledKey, defaultValue: false);
             set => ApplicationData.Current.LocalSettings.Values[SpotifyLocalDiscoveryEnabledKey] = value;
+        }
+
+        // Off by default: keeping the display on costs battery and can mark an OLED panel.
+        public static bool KeepScreenOnWhilePlaying
+        {
+            get => GetBoolSetting(KeepScreenOnWhilePlayingKey, defaultValue: false);
+            set => ApplicationData.Current.LocalSettings.Values[KeepScreenOnWhilePlayingKey] = value;
         }
 
         public static string SpotifyCustomClientId
