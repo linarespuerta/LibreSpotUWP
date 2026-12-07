@@ -877,6 +877,10 @@ internal static class Program
                resume.Contains("PlatformSourcePauseRecoveryPolicy.ShouldRearmAfterResume(") &&
                resume.Contains("_mediaPlayer.Pause();") && resume.Contains("_mediaPlayer.Play();"),
             "platform source must be re-armed after app resume rather than immediately before suspension");
+        Assert(source.Contains("Stream.Duration = PlatformSourceDuration;") &&
+               !source.Contains("Stream.Duration = TimeSpan.Zero") &&
+               source.Contains("sender.SetBufferedRange(start, _timeline.BufferedEnd(_available()));"),
+            "platform source must keep a non-zero Duration with a truthful partial buffered range so Connected Standby keeps the network reserved");
     }
 
     private static void LockScreenCommandsHaveOnePlaybackOwner()

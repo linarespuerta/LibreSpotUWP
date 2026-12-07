@@ -3640,13 +3640,31 @@ namespace LibreSpotUWP.Services
             {
                 ConnectivityHelper.ClearInternetAccessFailure(force: true);
                 UpdateConnectivityState(isOfflineOverride: false);
-                LogService.Info($"[MediaService.ReportMediaConnectivityFailure] Windows still reports internet access; marking librespot transport unhealthy without offline backoff. reason={reason}");
+                LogService.Info($"[MediaService.ReportMediaConnectivityFailure] Windows still reports internet access; marking librespot transport unhealthy without offline backoff. reason={reason}, {DescribeNetworkProfile()}");
                 return false;
             }
 
             ConnectivityHelper.ReportInternetAccessFailure(MediaFailureInternetBackoff);
             ScheduleConnectivityRecheckAfterBackoff(reason);
             return true;
+        }
+
+        // Distinguishes a real Wi-Fi loss from Connected Standby withholding the
+        // network from the app while Windows still reports internet access.
+        // Contains no SSID, address or other identifying data.
+        private static string DescribeNetworkProfile()
+        {
+            try
+            {
+                var profile = NetworkInformation.GetInternetConnectionProfile();
+                if (profile == null)
+                    return "profile=none";
+                return $"connectivity={profile.GetNetworkConnectivityLevel()}, wlan={profile.IsWlanConnectionProfile}, signalBars={profile.GetSignalBars()?.ToString() ?? "unknown"}";
+            }
+            catch (Exception ex)
+            {
+                return $"profile=unavailable HRESULT=0x{ex.HResult:X8}";
+            }
         }
 
         private static bool IsMediaConnectivityFailure(string message)
